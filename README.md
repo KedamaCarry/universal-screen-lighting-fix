@@ -1,30 +1,134 @@
 # Universal Screen Lighting Fix
 
 Workaround for a Lian Li L-Connect 3 bug: the Universal Screen 8.8" LED ring
-resets to a default color on every boot/wake, even though the rest of the
-build's lighting stays synced. Rather than fight L-Connect 3's UI or chase
-version updates, this talks to the ring's USB device directly.
+resets to a default/independent color on every boot and wake-from-sleep, even
+though the rest of the build's lighting (fans, AIO, etc.) stays synced via
+L-Connect 3. This is a known, still-actively-patched bug in L-Connect 3.
 
-See `CLAUDE.md` for full background, the reverse-engineered protocol details,
-and the outstanding TODOs. Short version:
+Rather than fight L-Connect 3's UI or chase further version updates, this
+project talks to the ring's USB device directly and re-asserts the correct
+color automatically via Windows Task Scheduler.
 
-- `set_color.py` sends a raw USB command to the Universal Screen's LED ring
-  (VID `0x0416` / PID `0x8050`) to set a static RGB color, bypassing
-  L-Connect 3 entirely. Protocol credit: the open-source
-  [sgtaziz/lian-li-linux](https://github.com/sgtaziz/lian-li-linux) project.
-- Intended to be run from Task Scheduler on startup (delayed) and on
-  wake-from-sleep, so the ring is re-asserted automatically without needing
-  L-Connect 3's own (unreliable) resync.
+## Background
 
-## Usage
+L-Connect 3 has no documented CLI/API, and UI Automation isn't a viable
+workaround either: L-Connect 3 is built on CefSharp (Chromium Embedded), and
+Chromium's accessibility tree (which UI Automation relies on) usually isn't
+exposed, so `System.Windows.Automation` can't see the app's controls.
 
+Instead, this bypasses L-Connect 3 entirely and talks to the hardware over
+USB. The Universal Screen 8.8" is actually **two independent USB devices**:
+
+1. **LED ring** (the lighting bug is here) — VID `0x0416`, PID `0x8050`.
+   Simple, unencrypted vendor bulk protocol. Reverse-engineered by the
+   open-source project [sgtaziz/lian-li-linux](https://github.com/sgtaziz/lian-li-linux)
+   (MIT licensed — see `crates/lianli-devices/src/winusb_led.rs`). Protocol:
+   fixed 64-byte packets to the bulk OUT endpoint, `byte[0] = 0x11`
+   (set-LEDs command), `byte[1]` = LED offset (0/20/40), `byte[4..63]` = up to
+   20 LEDs x 3 bytes RGB. 60 LEDs total, sent in 3 chunks.
+2. **Screen content** (image/theme/video) — VID `0x1CBE`, PID `0xA088`.
+   WinUSB, but headers are DES-CBC encrypted. **Out of scope** for this
+   project — the bug being fixed is the ring color, not the on-screen image,
+   and this repo does not touch that device or its protocol.
+
+`set_color.py` implements the ring protocol via `pyusb` and exposes
+`set_color.py R G B` as a CLI. `run_fix.ps1` and `register_tasks.ps1` wrap it
+so it runs automatically.
+
+## How it works
+
+- **`set_color.py`** — sends the raw USB command to set a static RGB color on
+  the ring, bypassing L-Connect 3. Resolves a libusb backend automatically
+  (system-wide install, a `libusb-1.0.dll` next to the script/exe, or the
+  bundled `libusb` PyPI package), so no manual Zadig driver rebind is needed
+  on a machine where the device is already WinUSB-bound.
+- **`run_fix.ps1`** — stops L-Connect 3's background services (see below),
+  runs `set_color.py` (or the compiled `set_color.exe`) with the target
+  color, then restarts the services. Logs to
+  `%TEMP%\universal_screen_ring_fix.log`.
+- **`register_tasks.ps1`** — registers two Task Scheduler tasks (run as
+  Administrator once) under a `\UniversalScreenRingFix\` folder:
+  1. **Boot trigger**, delayed 90 seconds so USB has time to re-enumerate.
+  2. **Wake-from-sleep trigger** — `System` log, `Power-Troubleshooter`
+     source, Event ID `1` (the standard Windows resume-from-sleep event).
+- **`set_color.spec`** — PyInstaller spec to freeze `set_color.py` into a
+  standalone `dist\set_color.exe`, so Task Scheduler doesn't depend on a
+  Python install being present. Bundles a libusb DLL automatically (from the
+  `libusb` pip package, or a manually-placed `libusb-1.0.dll`).
+
+### The L-Connect 3 conflict
+
+L-Connect 3 runs as two Windows services, not just a UI process — the UI can
+be closed while these keep running and holding the USB device open:
+
+- `LConnectService` ("L-Connect Service") — owns the USB device.
+- `LConnectServiceWatcher` ("L-Connect Service Watcher") — restarts the above
+  if it stops.
+
+`run_fix.ps1` stops the watcher first (otherwise it just relaunches the
+service mid-operation), then the service, sends the color, and restarts both
+in reverse order. Both tasks run as `SYSTEM` with highest privileges, which is
+required to control these services and to reliably open the USB device.
+
+Confirmed on real hardware: the device is bound to the `WINUSB` driver
+already (no Zadig rebind needed), and attempting to open it while
+`LConnectService` is running fails with an access-denied error from libusb —
+stopping the service first resolves it.
+
+## Setup
+
+Requires [uv](https://github.com/astral-sh/uv) (keeps the Python environment
+self-contained, without touching any system-wide Python install):
+
+```powershell
+uv venv --python 3.12
+uv pip install -r requirements.txt
 ```
-pip install -r requirements.txt
-python set_color.py 255 180 80
+
+Test manually (as Administrator, so the script can control the L-Connect 3
+services):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\run_fix.ps1
+```
+
+Edit the `$R`/`$G`/`$B` values at the top of `run_fix.ps1` to match your
+build's synced lighting color.
+
+Build a standalone exe (optional, but recommended so Task Scheduler doesn't
+depend on the venv/Python install being present):
+
+```powershell
+uv run pyinstaller set_color.spec
+```
+
+`run_fix.ps1` automatically prefers `dist\set_color.exe` over `set_color.py`
+if present.
+
+Register the scheduled tasks (Administrator, once):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\register_tasks.ps1
 ```
 
 ## Status
 
-Protocol and script drafted; not yet tested against the real hardware, and
-Task Scheduler registration isn't set up yet. See `CLAUDE.md` for the TODO
-list before this is considered done.
+Tested end-to-end on real hardware: manual run, the compiled exe, cold
+boot, and sleep/wake-from-sleep all correctly re-assert the ring color.
+
+## Non-goals
+
+- Reproducing the encrypted screen-content protocol (VID `0x1CBE` / PID
+  `0xA088`) — out of scope, higher effort, and not the reported problem.
+- Modifying L-Connect 3 itself or its `C:\ProgramData\Lian-Li\L-Connect 3\`
+  profile data — this project is designed to run alongside the existing
+  L-Connect 3 install without touching it.
+
+## License
+
+See [LICENSE](LICENSE) for this project's own code. The ring protocol
+implemented in `set_color.py` is an independent Python implementation based
+on protocol details documented by the MIT-licensed
+[sgtaziz/lian-li-linux](https://github.com/sgtaziz/lian-li-linux) project
+(credited above and in `set_color.py`); no code from that project is copied
+here.

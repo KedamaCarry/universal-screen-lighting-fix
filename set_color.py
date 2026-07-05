@@ -20,8 +20,10 @@ which is what resets after boot/sleep.
 """
 
 import argparse
+import os
 import sys
 
+import usb.backend.libusb1
 import usb.core
 import usb.util
 
@@ -33,8 +35,45 @@ PACKET_SIZE = 64
 CMD_SET_LEDS = 0x11
 
 
+def _find_backend():
+    """Locate a libusb-1.0 backend.
+
+    Tries the system-wide lookup first (covers machines with libusb already
+    installed, e.g. via Zadig). Falls back to a libusb-1.0.dll placed next to
+    this script/frozen exe, then to the DLL bundled by the `libusb` PyPI
+    package (installed via requirements.txt / the uv venv), so this works
+    out of the box without a manual driver-binary download.
+    """
+    backend = usb.backend.libusb1.get_backend()
+    if backend is not None:
+        return backend
+
+    base_dir = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    candidates = [os.path.join(base_dir, "libusb-1.0.dll")]
+    try:
+        import libusb
+
+        candidates.append(libusb.dll._name)
+    except ImportError:
+        pass
+
+    for path in candidates:
+        if path and os.path.isfile(path):
+            backend = usb.backend.libusb1.get_backend(find_library=lambda x: path)
+            if backend is not None:
+                return backend
+    return None
+
+
 def set_color(r: int, g: int, b: int) -> None:
-    dev = usb.core.find(idVendor=VID, idProduct=PID)
+    backend = _find_backend()
+    if backend is None:
+        raise RuntimeError(
+            "No libusb backend found. `uv pip install libusb` (dev) or place "
+            "libusb-1.0.dll next to this script/exe."
+        )
+
+    dev = usb.core.find(idVendor=VID, idProduct=PID, backend=backend)
     if dev is None:
         raise RuntimeError(
             f"Universal Screen LED ring not found (VID {VID:#06x} / PID {PID:#06x}). "

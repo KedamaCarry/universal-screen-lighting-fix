@@ -1,1 +1,8 @@
 pyusb>=1.2.1
+
+# bundles a libusb-1.0.dll so set_color.py works without a manual driver
+# binary download; see _find_backend() in set_color.py
+libusb>=1.0.27
+
+# dev / packaging only
+pyinstaller>=6.0
