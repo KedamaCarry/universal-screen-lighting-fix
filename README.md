@@ -111,10 +111,54 @@ Register the scheduled tasks (Administrator, once):
 powershell -ExecutionPolicy Bypass -File .\register_tasks.ps1
 ```
 
+This creates two tasks under `\UniversalScreenRingFix\`: `Universal Screen
+Ring Fix - Boot` and `Universal Screen Ring Fix - Wake`. Re-running the
+script overwrites both (safe to re-run after editing `run_fix.ps1`, e.g. to
+change the color).
+
+### Verifying the scheduled tasks
+
+Confirm both tasks exist and are enabled:
+
+```powershell
+Get-ScheduledTask -TaskPath '\UniversalScreenRingFix\'
+```
+
+Check run history/last result (`LastTaskResult` `0` = success) without
+waiting for a real boot or sleep cycle:
+
+```powershell
+Get-ScheduledTask -TaskPath '\UniversalScreenRingFix\' | Get-ScheduledTaskInfo
+```
+
+You can also trigger a task on demand to test it immediately:
+
+```powershell
+Start-ScheduledTask -TaskPath '\UniversalScreenRingFix\' -TaskName 'Universal Screen Ring Fix - Boot'
+```
+
+Either way, check the log for what actually happened during that run:
+
+```powershell
+Get-Content "$env:TEMP\universal_screen_ring_fix.log" -Tail 20
+```
+
+To fully validate the triggers themselves, do a real cold shutdown/boot and
+a real sleep/wake, and confirm the ring settles on the correct color both
+times (see Status below).
+
 ## Status
 
 Tested end-to-end on real hardware: manual run, the compiled exe, cold
 boot, and sleep/wake-from-sleep all correctly re-assert the ring color.
+
+## Limitations
+
+This only re-applies a single static RGB color — it does not replicate
+dynamic effects (rainbow cycle, breathing, music sync, etc.). That's enough
+to fix the reported bug because the rest of this build is itself synced to a
+static color in L-Connect 3; if your build uses a dynamic effect instead,
+this tool won't reproduce it after boot/wake.
 
 ## Non-goals
 
@@ -123,6 +167,16 @@ boot, and sleep/wake-from-sleep all correctly re-assert the ring color.
 - Modifying L-Connect 3 itself or its `C:\ProgramData\Lian-Li\L-Connect 3\`
   profile data — this project is designed to run alongside the existing
   L-Connect 3 install without touching it.
+- Reading the target color back out of L-Connect 3's saved profile data
+  (`C:\ProgramData\Lian-Li\L-Connect 3\`) instead of hardcoding it in
+  `run_fix.ps1` — that data format is undocumented, and unlike the USB
+  protocol (already reverse-engineered by sgtaziz/lian-li-linux), there's no
+  existing groundwork for it. It's also known to change between L-Connect 3
+  versions: an earlier attempt to upgrade then downgrade L-Connect 3 left
+  this profile data rewritten in a way that didn't cleanly revert, which is
+  part of why this project stopped trusting L-Connect 3's own data/resync
+  logic in the first place. A parser for it would be an ongoing maintenance
+  burden working against that goal.
 
 ## License
 
